@@ -1,0 +1,105 @@
+name: Deploy to Production
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+env:
+  AWS_REGION: us-east-1
+  ECR_REPOSITORY: nestjs-service-template
+  CONTAINER_NAME: nestjs-service-template
+  SSM_PREFIX: /my-service
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  deploy-production:
+    name: Deploy to Production
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Extract version from tag
+        id: version
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Deploying version: $VERSION"
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: ecr-login
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Verify image exists in ECR
+        env:
+          ECR_REGISTRY: ${{ steps.ecr-login.outputs.registry }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          IMAGE="$ECR_REGISTRY/${{ env.ECR_REPOSITORY }}:$VERSION"
+          echo "Checking image: $IMAGE"
+          aws ecr describe-images \
+            --repository-name ${{ env.ECR_REPOSITORY }} \
+            --image-ids imageTag=$VERSION \
+            --no-cli-pager
+          echo "image=$IMAGE" >> "$GITHUB_ENV"
+
+      - name: Get infra parameters from SSM
+        id: ssm
+        run: |
+          TASK_FAMILY=$(aws ssm get-parameter --name ${{ env.SSM_PREFIX }}/production/task-definition-family --query 'Parameter.Value' --output text)
+          CLUSTER=$(aws ssm get-parameter --name ${{ env.SSM_PREFIX }}/production/cluster-name --query 'Parameter.Value' --output text)
+          SERVICE=$(aws ssm get-parameter --name ${{ env.SSM_PREFIX }}/production/service-name --query 'Parameter.Value' --output text)
+
+          echo "task-family=$TASK_FAMILY" >> "$GITHUB_OUTPUT"
+          echo "cluster=$CLUSTER" >> "$GITHUB_OUTPUT"
+          echo "service=$SERVICE" >> "$GITHUB_OUTPUT"
+
+      - name: Get current task definition
+        run: |
+          aws ecs describe-task-definition \
+            --task-definition ${{ steps.ssm.outputs.task-family }} \
+            --query 'taskDefinition' \
+            --output json > task-def-base.json
+
+      - name: Build new task definition with app env vars
+        run: |
+          jq --argjson envVars "$(cat infra/production/env.json)" \
+            '.containerDefinitions[0].environment = $envVars | .containerDefinitions[0].image = "${{ env.image }}"' \
+            task-def-base.json > task-def-merged.json
+
+          jq 'del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities, .registeredAt, .registeredBy)' \
+            task-def-merged.json > task-def-final.json
+
+      - name: Register new task definition
+        id: register-task-def
+        run: |
+          NEW_TASK_DEF_ARN=$(aws ecs register-task-definition \
+            --cli-input-json file://task-def-final.json \
+            --query 'taskDefinition.taskDefinitionArn' \
+            --output text)
+
+          echo "task-def-arn=$NEW_TASK_DEF_ARN" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy to ECS
+        run: |
+          aws ecs update-service \
+            --cluster ${{ steps.ssm.outputs.cluster }} \
+            --service ${{ steps.ssm.outputs.service }} \
+            --task-definition ${{ steps.register-task-def.outputs.task-def-arn }} \
+            --no-cli-pager
+
+      - name: Wait for service stability
+        run: |
+          aws ecs wait services-stable \
+            --cluster ${{ steps.ssm.outputs.cluster }} \
+            --services ${{ steps.ssm.outputs.service }}

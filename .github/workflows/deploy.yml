@@ -1,0 +1,198 @@
+name: CI/CD Pipeline
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  AWS_REGION: us-east-1
+  ECR_REPOSITORY: nestjs-service-template
+  CONTAINER_NAME: nestjs-service-template
+  SSM_PREFIX: /my-service
+  NODE_VERSION: 22
+
+permissions:
+  id-token: write
+  contents: write
+
+jobs:
+  ci:
+    name: Lint, Test & Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: yarn
+          registry-url: https://npm.pkg.github.com
+
+      - name: Install dependencies
+        run: yarn install --frozen-lockfile
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GH_PAT }}
+
+      - name: Lint
+        run: yarn biome check .
+
+      - name: Test
+        run: yarn test
+
+      - name: Build
+        run: yarn build
+
+  check-version:
+    name: Validate Version Bump
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Get package version
+        id: version
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Package version: $VERSION"
+
+      - name: Check if version tag already exists
+        run: |
+          VERSION="${{ steps.version.outputs.version }}"
+          if git tag -l "v$VERSION" | grep -q "v$VERSION"; then
+            echo "::error::Version v$VERSION already exists. Bump the version in package.json before merging."
+            exit 1
+          fi
+          echo "Version v$VERSION is new, proceeding."
+
+  build-image:
+    name: Build & Push Docker Image
+    runs-on: ubuntu-latest
+    needs: [ci, check-version]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    environment: staging
+    outputs:
+      image: ${{ steps.build.outputs.image }}
+      version: ${{ needs.check-version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: ecr-login
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build, tag and push image
+        id: build
+        env:
+          ECR_REGISTRY: ${{ steps.ecr-login.outputs.registry }}
+          VERSION: ${{ needs.check-version.outputs.version }}
+          NODE_AUTH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          IMAGE="$ECR_REGISTRY/${{ env.ECR_REPOSITORY }}"
+
+          docker build \
+            --platform linux/amd64 \
+            --build-arg NODE_AUTH_TOKEN=$NODE_AUTH_TOKEN \
+            -t "$IMAGE:$VERSION" \
+            -t "$IMAGE:latest" \
+            .
+
+          docker push "$IMAGE:$VERSION"
+          docker push "$IMAGE:latest"
+
+          echo "image=$IMAGE:$VERSION" >> "$GITHUB_OUTPUT"
+
+  deploy-staging:
+    name: Deploy to Staging
+    runs-on: ubuntu-latest
+    needs: build-image
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Get infra parameters from SSM
+        id: ssm
+        run: |
+          TASK_FAMILY=$(aws ssm get-parameter --name ${{ env.SSM_PREFIX }}/staging/task-definition-family --query 'Parameter.Value' --output text)
+          CLUSTER=$(aws ssm get-parameter --name ${{ env.SSM_PREFIX }}/staging/cluster-name --query 'Parameter.Value' --output text)
+          SERVICE=$(aws ssm get-parameter --name ${{ env.SSM_PREFIX }}/staging/service-name --query 'Parameter.Value' --output text)
+
+          echo "task-family=$TASK_FAMILY" >> "$GITHUB_OUTPUT"
+          echo "cluster=$CLUSTER" >> "$GITHUB_OUTPUT"
+          echo "service=$SERVICE" >> "$GITHUB_OUTPUT"
+
+      - name: Get current task definition
+        id: current-task-def
+        run: |
+          aws ecs describe-task-definition \
+            --task-definition ${{ steps.ssm.outputs.task-family }} \
+            --query 'taskDefinition' \
+            --output json > task-def-base.json
+
+      - name: Build new task definition with app env vars
+        run: |
+          jq --argjson envVars "$(cat infra/staging/env.json)" \
+            '.containerDefinitions[0].environment = $envVars | .containerDefinitions[0].image = "${{ needs.build-image.outputs.image }}"' \
+            task-def-base.json > task-def-merged.json
+
+          jq 'del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities, .registeredAt, .registeredBy)' \
+            task-def-merged.json > task-def-final.json
+
+      - name: Register new task definition
+        id: register-task-def
+        run: |
+          NEW_TASK_DEF_ARN=$(aws ecs register-task-definition \
+            --cli-input-json file://task-def-final.json \
+            --query 'taskDefinition.taskDefinitionArn' \
+            --output text)
+
+          echo "task-def-arn=$NEW_TASK_DEF_ARN" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy to ECS
+        run: |
+          aws ecs update-service \
+            --cluster ${{ steps.ssm.outputs.cluster }} \
+            --service ${{ steps.ssm.outputs.service }} \
+            --task-definition ${{ steps.register-task-def.outputs.task-def-arn }} \
+            --no-cli-pager
+
+      - name: Wait for service stability
+        run: |
+          aws ecs wait services-stable \
+            --cluster ${{ steps.ssm.outputs.cluster }} \
+            --services ${{ steps.ssm.outputs.service }}
+
+  tag-release:
+    name: Tag Release
+    runs-on: ubuntu-latest
+    needs: [build-image, deploy-staging]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Create git tag
+        run: |
+          VERSION="${{ needs.build-image.outputs.version }}"
+          git tag "v$VERSION"
+          git push origin "v$VERSION"

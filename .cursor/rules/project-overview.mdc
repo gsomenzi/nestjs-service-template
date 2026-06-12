@@ -1,0 +1,36 @@
+---
+description: Stack, comandos e convenções deste serviço NestJS
+alwaysApply: true
+---
+
+# NestJS Microservice
+
+Serviço NestJS 11 com GraphQL (Apollo), TypeORM e arquitetura hexagonal por features.
+
+## Tooling
+
+- **yarn** (not npm)
+- **biome** — `yarn lint`, `yarn format` (never ESLint/Prettier)
+- Conventional commits (commitlint + husky)
+- Path alias: `@/` → `src/`
+
+## Packages
+
+- `@gsomenzi/nodejs-telemetry` — OTLP logs/traces/metrics
+- `@gsomenzi/nodejs-messaging` — EventBridge + SQS when `EVENTBRIDGE_QUEUE_URL` is set
+- `NODE_AUTH_TOKEN` required for install/build (GitHub Packages, see `.npmrc`)
+
+## API
+
+- Primary: `POST /graphql`
+- REST: `GET /health` (ECS), `GET /` (service id)
+- Global `JwtAuthGuard` — use `@Public()` for open operations
+
+## Adding code
+
+- New features: follow `src/features/example/` structure
+- Register TypeORM entries in `src/config/database.config.ts`
+- Wire repos in `src/infrastructure/persistence/persistence.module.ts`
+- Import feature module in `src/app.module.ts`
+
+Setup inicial do serviço (humano): `docs/POST_CLONE.md` — não é escopo de edição de código.

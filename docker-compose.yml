@@ -1,0 +1,49 @@
+services:
+  app:
+    build:
+      context: .
+      args:
+        - NODE_AUTH_TOKEN=${NODE_AUTH_TOKEN:-}
+    container_name: nestjs-service-template-api
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "3000:3000"
+    volumes:
+      - uploads:/app/uploads
+      - app_data:/app/data
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3000/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+  db:
+    profiles:
+      - with-mysql
+    image: mysql:8.0
+    container_name: nestjs-service-template-db
+    restart: unless-stopped
+    command: --default-authentication-plugin=mysql_native_password
+    environment:
+      - MYSQL_ROOT_PASSWORD=${MYSQL_ROOT_PASSWORD:-root_secret}
+      - MYSQL_DATABASE=my_service
+      - MYSQL_USER=service
+      - MYSQL_PASSWORD=${DB_PASSWORD:-service_secret}
+    volumes:
+      - mysql_data:/var/lib/mysql
+    ports:
+      - "3306:3306"
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "service", "-pservice_secret"]
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+      retries: 5
+
+volumes:
+  mysql_data:
+  uploads:
+  app_data:

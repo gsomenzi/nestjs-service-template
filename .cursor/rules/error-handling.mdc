@@ -1,0 +1,30 @@
+---
+description: Erros de domínio com ApplicationError
+globs: "**/*.{error.ts,use-case.ts}"
+alwaysApply: false
+---
+
+# Error Handling
+
+Domain errors extend `ApplicationError` (`features/shared/errors/`).
+
+```typescript
+export class ExampleNotFoundError extends ApplicationError {
+  readonly code = 'EXAMPLE_NOT_FOUND';
+
+  constructor(id: string) {
+    super(`Example with id ${id} not found`);
+  }
+
+  toHttpException() {
+    return new NotFoundException(this.message);
+  }
+}
+```
+
+- Use cases **throw** domain errors — never `HttpException` directly
+- `GqlApplicationErrorFilter` converts to GraphQL `extensions.code`
+- `HttpApplicationErrorFilter` available for REST controllers
+- Each error needs a unique `code` string (SCREAMING_SNAKE_CASE)
+
+Reference: `src/features/example/errors/example-not-found.error.ts`

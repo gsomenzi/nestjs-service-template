@@ -1,0 +1,38 @@
+---
+description: GraphQL code-first — resolvers, DTOs, auth
+globs: "**/*.{resolver.ts,*.input.ts,*.output.ts}"
+alwaysApply: false
+---
+
+# GraphQL
+
+Apollo code-first; schema at `src/schema.gql` (generated — do not edit).
+
+- Public ops: `@Public()` (global JwtAuthGuard)
+- Errors: `ApplicationError` → `GqlApplicationErrorFilter`
+
+## DTO rules
+
+- Inputs extend `GenericListInput` for pagination when listing
+- Outputs extending `PaginatedOutput` must **re-declare** `@Field()` for `total`, `page`, `limit` (abstract inheritance is not picked up by schema generator)
+- Nullable unions need explicit types:
+
+```typescript
+@Field(() => String, { nullable: true })
+description: string | null;
+
+@Field(() => Date)
+createdAt: Date;
+```
+
+## Resolver shape
+
+```typescript
+@Public()
+@Query(() => ExampleListOutput, { name: 'Examples' })
+async examples(@Args('input', { nullable: true }) input?: ListExamplesInput) {
+  return this.listExamplesUseCase.execute(input?.toParams() ?? { page: 1, limit: 10 });
+}
+```
+
+Use `@CurrentUser()` from shared decorators for authenticated context.

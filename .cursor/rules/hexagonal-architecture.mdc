@@ -1,0 +1,32 @@
+---
+description: Estrutura hexagonal por feature
+globs: src/features/**
+alwaysApply: false
+---
+
+# Hexagonal Architecture
+
+Features live in `src/features/<name>/`:
+
+```
+entities/       # Pure domain — NO TypeORM
+ports/          # Interface + DI token (string)
+use-cases/      # execute(...) — business logic
+presentation/   # Resolvers + dto/
+errors/         # ApplicationError subclasses
+<feature>.module.ts
+```
+
+Adapters: `src/infrastructure/persistence/<feature>/`
+- `*.entry.ts` — `@Entity`
+- `db-*.repository.ts` — implements port
+
+```typescript
+export const ORDER_REPOSITORY = 'OrderRepository';
+@Inject(ORDER_REPOSITORY) private repo: OrderRepository
+{ provide: ORDER_REPOSITORY, useClass: DBOrderRepository }
+```
+
+Resolvers are thin — delegate to use cases only.
+
+Reference implementation: `src/features/example/`.

@@ -1,0 +1,36 @@
+---
+description: Docker, CI/CD ECS, infra/env.json e secrets
+globs: "{infra/**,.github/**,Dockerfile,docker-compose.yml,docs/DEPLOY.md}"
+alwaysApply: false
+---
+
+# Deploy & Environment
+
+## Local
+
+- `.env` from `.env.example`
+- `docker compose up -d` (MySQL: `--profile with-mysql`)
+- Docker build: `--build-arg NODE_AUTH_TOKEN` for `@gsomenzi/*`
+
+## ECS deploy env (versioned in repo)
+
+- `infra/staging/env.json` — non-secrets merged at deploy (staging)
+- `infra/production/env.json` — same for production
+- CI merges via `jq` into task definition (`.github/workflows/`)
+
+## SSM (external infra)
+
+Read `SSM_PREFIX` from workflow env. Expected parameters:
+
+```
+<SSM_PREFIX>/staging/task-definition-family
+<SSM_PREFIX>/staging/cluster-name
+<SSM_PREFIX>/staging/service-name
+<SSM_PREFIX>/production/...  (same pattern)
+```
+
+## Secrets (never in repo)
+
+`JWT_SECRET`, `OTLP_AUTH_HEADER`, `DB_PASSWORD` — ECS task definition / Secrets Manager.
+
+Details: `docs/DEPLOY.md`, `docs/ai/env-and-secrets.md`.

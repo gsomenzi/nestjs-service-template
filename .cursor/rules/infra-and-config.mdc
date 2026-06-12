@@ -1,0 +1,31 @@
+---
+description: Config, TypeORM, storage, telemetry, messaging
+globs: "src/{config,infrastructure}/**"
+alwaysApply: false
+---
+
+# Infrastructure & Config
+
+## Database — `src/config/database.config.ts`
+
+- SQLite default (`DB_PATH`); MySQL via `DB_TYPE=mysql`
+- New TypeORM entries: add to `entities` array
+
+## Persistence — `src/infrastructure/persistence/`
+
+- `PersistenceModule`: `{ provide: TOKEN, useClass: DbRepo }`
+- `DatabaseSeedService`: dev seed (adapt or remove)
+
+## Storage — `src/infrastructure/storage/`
+
+- Token `STORAGE_SERVICE`; factory by `STORAGE_TYPE` (local | s3)
+- Local: `/uploads` via `ServeStaticModule` when `STORAGE_TYPE=local`
+
+## Telemetry — `TelemetryModule` in `app.module.ts`
+
+- `LOG_ADAPTER`: `console` (dev) | `otlp` (prod)
+
+## Messaging — conditional
+
+- Registered only if `EVENTBRIDGE_QUEUE_URL` is set
+- `startConsuming()` in `AppModule.onModuleInit` under same condition

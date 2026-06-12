@@ -1,0 +1,9 @@
+dist/
+node_modules/
+coverage/
+.git/
+*.sql
+app.sql
+src/schema.gql
+uploads/
+cdk.out/
